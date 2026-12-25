@@ -1645,6 +1645,7 @@ sd_init(struct sched_domain_topology_level *tl,
 	struct sched_domain *sd = *per_cpu_ptr(sdd->sd, cpu);
 	int sd_id, sd_weight, sd_flags = 0;
 	struct cpumask *sd_span;
+	unsigned long now = jiffies;
 
 	sd_span = sched_domain_span(sd);
 	cpumask_and(sd_span, cpu_map, tl->mask(tl, cpu));
@@ -1679,7 +1680,7 @@ sd_init(struct sched_domain_topology_level *tl,
 					| sd_flags
 					,
 
-		.last_balance		= jiffies,
+		.last_balance		= now,
 		.balance_interval	= sd_weight,
 
 		/* 50% success rate */
@@ -1688,7 +1689,7 @@ sd_init(struct sched_domain_topology_level *tl,
 		.newidle_ratio		= 512,
 
 		.max_newidle_lb_cost	= 0,
-		.last_decay_max_lb_cost	= jiffies,
+		.last_decay_max_lb_cost	= now,
 		.child			= child,
 		.name			= tl->name,
 	};
