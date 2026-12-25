@@ -56,6 +56,18 @@ static bool best_effort;
 module_param(best_effort, bool, 0400);
 MODULE_PARM_DESC(best_effort, "use best effort to write (i.e. do not require storage driver pstore support, default: off)");
 
+static bool best_effort_panic;
+module_param(best_effort_panic, bool, 0400);
+MODULE_PARM_DESC(best_effort_panic, "allow best-effort writes from the panic path (re-enables IRQs for I/O)");
+
+static unsigned long offset_kb;
+module_param(offset_kb, ulong, 0400);
+MODULE_PARM_DESC(offset_kb, "start offset into blkdev in KiB");
+static unsigned long size_kb;
+module_param(size_kb, ulong, 0400);
+MODULE_PARM_DESC(size_kb, "region size in KiB (0 = to end of blkdev)");
+static loff_t psblk_offset;
+
 /*
  * blkdev - the block device to use for pstore storage
  * See Documentation/admin-guide/pstore-blk.rst for details.
@@ -187,6 +199,7 @@ EXPORT_SYMBOL_GPL(unregister_pstore_device);
 
 static ssize_t psblk_generic_blk_read(char *buf, size_t bytes, loff_t pos)
 {
+	pos += psblk_offset;
 	return kernel_read(psblk_file, buf, bytes, &pos);
 }
 
@@ -196,7 +209,28 @@ static ssize_t psblk_generic_blk_write(const char *buf, size_t bytes,
 	/* Console/Ftrace backend may handle buffer until flush dirty zones */
 	if (in_interrupt() || irqs_disabled())
 		return -EBUSY;
+	pos += psblk_offset;
 	return kernel_write(psblk_file, buf, bytes, &pos);
+}
+
+static ssize_t psblk_generic_blk_panic_write(const char *buf, size_t bytes,
+		loff_t pos)
+{
+	unsigned long flags;
+	ssize_t ret;
+
+	pos += psblk_offset;
+	/*
+	 * The pstore core disables local IRQs while dumping. Block I/O needs
+	 * interrupt completion, so allow IRQs around the synchronous write.
+	 * Other CPUs are already stopped by the panic path.
+	 */
+	local_irq_save(flags);
+	local_irq_enable();
+	ret = kernel_write(psblk_file, buf, bytes, &pos);
+	local_irq_disable();
+	local_irq_restore(flags);
+	return ret;
 }
 
 /*
@@ -221,12 +255,36 @@ static int __register_pstore_blk(struct pstore_device_info *dev,
 		goto err_fput;
 	}
 
-	dev->zone.total_size =
-		bdev_nr_bytes(I_BDEV(psblk_file->f_mapping->host));
+	{
+		loff_t bdev_size =
+			bdev_nr_bytes(I_BDEV(psblk_file->f_mapping->host));
+		loff_t off = (loff_t)offset_kb * 1024;
+
+		if (off < 0 || off >= bdev_size) {
+			pr_err("offset %lld beyond device size %lld\n",
+			       off, bdev_size);
+			goto err_fput;
+		}
+		psblk_offset = off;
+		if (size_kb) {
+			loff_t sz = (loff_t)size_kb * 1024;
+
+			if (sz <= 0 || off + sz > bdev_size) {
+				pr_err("size %lld at offset %lld beyond device size %lld\n",
+				       sz, off, bdev_size);
+				goto err_fput;
+			}
+			dev->zone.total_size = sz;
+		} else {
+			dev->zone.total_size = bdev_size - off;
+		}
+	}
 
 	ret = __register_pstore_device(dev);
-	if (ret)
+	if (ret) {
+		psblk_offset = 0;
 		goto err_fput;
+	}
 
 	return 0;
 
@@ -303,14 +361,19 @@ static int __init __best_effort_init(void)
 
 	best_effort_dev->zone.read = psblk_generic_blk_read;
 	best_effort_dev->zone.write = psblk_generic_blk_write;
+	if (best_effort_panic)
+		best_effort_dev->zone.panic_write =
+			psblk_generic_blk_panic_write;
 
 	ret = __register_pstore_blk(best_effort_dev,
 				    early_boot_devpath(blkdev));
 	if (ret)
 		kfree(best_effort_dev);
 	else
-		pr_info("attached %s (%lu) (no dedicated panic_write!)\n",
-			blkdev, best_effort_dev->zone.total_size);
+		pr_info("attached %s (%lu) (%s)\n", blkdev,
+			best_effort_dev->zone.total_size,
+			best_effort_dev->zone.panic_write ?
+				"with panic_write" : "no dedicated panic_write!");
 
 	return ret;
 }
