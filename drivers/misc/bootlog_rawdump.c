@@ -43,7 +43,7 @@ static bool enable = true;
 module_param(enable, bool, 0444);
 MODULE_PARM_DESC(enable, "Mirror the kernel log to the partition");
 
-static char partition[32] = "rawdump";
+static char partition[32] = "ramdump";
 module_param_string(partition, partition, sizeof(partition), 0444);
 MODULE_PARM_DESC(partition, "GPT label of the partition to write");
 
