@@ -5062,10 +5062,8 @@ static void walt_sched_init_rq(struct rq *rq)
 	for (j = 0; j < NUM_TRACKED_WINDOWS; j++) {
 		memset(&wrq->load_subs[j], 0,
 				sizeof(struct load_subtractions));
-		wrq->top_tasks[j] = kcalloc(NUM_LOAD_INDICES,
-				sizeof(u8), GFP_ATOMIC | GFP_NOWAIT);
-		/* No other choice */
 		BUG_ON(!wrq->top_tasks[j]);
+		memset(wrq->top_tasks[j], 0, NUM_LOAD_INDICES * sizeof(u8));
 		clear_top_tasks_bitmap(wrq->top_tasks_bitmap[j]);
 	}
 	wrq->notif_pending = false;
@@ -6197,6 +6195,22 @@ static void walt_init(struct work_struct *work)
 	walt_config();
 	walt_init_cycle_counter();
 
+	{
+		int cpu, j;
+
+		for_each_possible_cpu(cpu) {
+			struct walt_rq *wrq = &per_cpu(walt_rq, cpu);
+
+			for (j = 0; j < NUM_TRACKED_WINDOWS; j++) {
+				if (!wrq->top_tasks[j]) {
+					wrq->top_tasks[j] = kcalloc(NUM_LOAD_INDICES,
+								    sizeof(u8), GFP_KERNEL);
+					BUG_ON(!wrq->top_tasks[j]);
+				}
+			}
+		}
+	}
+
 	stop_machine(walt_init_stop_handler, NULL, NULL);
 
 	walt_register_sysctl();
@@ -6241,6 +6255,15 @@ static int walt_module_init(void)
 		pr_info("sched-walt: passive mode (walt_enable=0), using GKI EEVDF\n");
 		return 0;
 	}
+
+#ifdef CONFIG_GKI_DYNAMIC_TASK_STRUCT_SIZE
+	if (arch_task_struct_size < sizeof(struct task_struct) + sizeof(struct walt_task_struct)) {
+		pr_err("sched-walt: arch_task_struct_size (%d) too small for walt_task_struct (%zu); pass android_arch_task_struct_size=%zu on cmdline, disabling WALT\n",
+		       arch_task_struct_size, sizeof(struct walt_task_struct),
+		       sizeof(struct walt_task_struct));
+		return 0;
+	}
+#endif
 
 	register_trace_android_vh_update_topology_flags_workfn(
 			android_vh_update_topology_flags_workfn, NULL);
