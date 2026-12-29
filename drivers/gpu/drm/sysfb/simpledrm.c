@@ -2,6 +2,7 @@
 
 #include <linux/aperture.h>
 #include <linux/clk.h>
+#include <linux/interconnect.h>
 #include <linux/of_clk.h>
 #include <linux/minmax.h>
 #include <linux/of_reserved_mem.h>
@@ -568,6 +569,62 @@ static int simpledrm_device_attach_genpd(struct simpledrm_device *sdev)
 }
 #endif
 
+#if defined(CONFIG_OF) && defined(CONFIG_INTERCONNECT)
+/*
+ * The bootloader votes for the bandwidth its scanout needs. Once the
+ * interconnect providers sync their state those votes are dropped and the
+ * display controller underflows, so hold every listed path for as long as
+ * the framebuffer is in use. The bandwidth the boot mode needs is unknown,
+ * so request the peak.
+ */
+static void simpledrm_device_release_icc(void *data)
+{
+	struct icc_path *path = data;
+
+	icc_put(path);
+}
+
+static int simpledrm_device_attach_icc(struct simpledrm_device *sdev)
+{
+	struct device *dev = sdev->sysfb.dev.dev;
+	int i, count, ret;
+
+	count = of_count_phandle_with_args(dev->of_node, "interconnects",
+					   "#interconnect-cells");
+	if (count <= 0)
+		return 0;
+
+	/* Each path is a source and destination pair. */
+	for (i = 0; i < count / 2; i++) {
+		struct icc_path *path = of_icc_get_by_index(dev, i);
+
+		if (IS_ERR(path)) {
+			ret = PTR_ERR(path);
+			dev_err(dev, "failed to get interconnect path %d: %d\n",
+				i, ret);
+			return ret;
+		}
+		ret = devm_add_action_or_reset(dev, simpledrm_device_release_icc,
+					       path);
+		if (ret)
+			return ret;
+		ret = icc_set_bw(path, 0, UINT_MAX);
+		if (ret) {
+			dev_err(dev, "failed to vote interconnect path %d: %d\n",
+				i, ret);
+			return ret;
+		}
+	}
+
+	return 0;
+}
+#else
+static int simpledrm_device_attach_icc(struct simpledrm_device *sdev)
+{
+	return 0;
+}
+#endif
+
 /*
  * Modesetting
  */
@@ -655,6 +712,9 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
 	if (ret)
 		return ERR_PTR(ret);
 	ret = simpledrm_device_attach_genpd(sdev);
+	if (ret)
+		return ERR_PTR(ret);
+	ret = simpledrm_device_attach_icc(sdev);
 	if (ret)
 		return ERR_PTR(ret);
 
@@ -898,6 +958,20 @@ static struct drm_driver simpledrm_driver = {
  * Platform driver
  */
 
+static bool simpledrm_console_update_disabled(void)
+{
+	struct device_node *chosen = of_find_node_by_path("/chosen");
+	bool disabled;
+
+	if (!chosen)
+		return false;
+
+	disabled = of_property_read_bool(chosen, "disable_console_update");
+	of_node_put(chosen);
+
+	return disabled;
+}
+
 static int simpledrm_probe(struct platform_device *pdev)
 {
 	struct simpledrm_device *sdev;
@@ -915,7 +989,9 @@ static int simpledrm_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
-	drm_client_setup(dev, sdev->sysfb.fb_format);
+	/* Leave the bootloader splash untouched when the DT asks for it. */
+	if (!simpledrm_console_update_disabled())
+		drm_client_setup(dev, sdev->sysfb.fb_format);
 
 	return 0;
 }
