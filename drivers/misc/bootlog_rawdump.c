@@ -102,7 +102,7 @@ static void bootlog_write(const char *reason, bool force)
 	padded = min_t(size_t, round_up(total + 1, SZ_4K), BOOTLOG_SLOT_SIZE);
 	memset(bootlog_buf + total, 0, padded - total);
 
-	ret = kernel_write(bootlog_file, bootlog_buf, padded, &pos);
+	ret = __kernel_write(bootlog_file, bootlog_buf, padded, &pos);
 	if (ret != padded) {
 		pr_err_ratelimited("write failed: %zd\n", ret);
 		return;

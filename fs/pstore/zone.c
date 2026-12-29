@@ -255,7 +255,7 @@ dirty:
 	atomic_set(&zone->dirty, true);
 	/* flush dirty zones nicely */
 	if (wcnt == -EBUSY && !is_on_panic())
-		schedule_delayed_work(&psz_cleaner, msecs_to_jiffies(500));
+		schedule_delayed_work(&psz_cleaner, msecs_to_jiffies(20));
 	return -EBUSY;
 }
 
@@ -1408,6 +1408,7 @@ int register_pstore_zone(struct pstore_zone_info *info)
 	}
 	pr_cont("\n");
 
+	(void)psz_recovery(cxt);
 	err = pstore_register(&cxt->pstore);
 	if (err) {
 		pr_err("registering with pstore failed\n");

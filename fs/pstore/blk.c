@@ -17,7 +17,9 @@
 #include <linux/fs.h>
 #include <linux/file.h>
 #include <linux/init_syscalls.h>
+#include <linux/interrupt.h>
 #include <linux/mount.h>
+#include <linux/of_irq.h>
 
 static long kmsg_size = CONFIG_PSTORE_BLK_KMSG_SIZE;
 module_param(kmsg_size, long, 0400);
@@ -82,6 +84,7 @@ MODULE_PARM_DESC(blkdev, "block device for pstore storage");
  */
 static DEFINE_MUTEX(pstore_blk_lock);
 static struct file *psblk_file;
+static int psblk_ufs_irq = -1;
 static struct pstore_device_info *pstore_device_info;
 
 #define check_size(name, alignsize) ({				\
@@ -206,11 +209,16 @@ static ssize_t psblk_generic_blk_read(char *buf, size_t bytes, loff_t pos)
 static ssize_t psblk_generic_blk_write(const char *buf, size_t bytes,
 		loff_t pos)
 {
+	ssize_t ret;
+
 	/* Console/Ftrace backend may handle buffer until flush dirty zones */
 	if (in_interrupt() || irqs_disabled())
 		return -EBUSY;
 	pos += psblk_offset;
-	return kernel_write(psblk_file, buf, bytes, &pos);
+	ret = __kernel_write(psblk_file, buf, bytes, &pos);
+	if (ret > 0)
+		vfs_fsync(psblk_file, 1);
+	return ret;
 }
 
 static ssize_t psblk_generic_blk_panic_write(const char *buf, size_t bytes,
@@ -220,6 +228,8 @@ static ssize_t psblk_generic_blk_panic_write(const char *buf, size_t bytes,
 	ssize_t ret;
 
 	pos += psblk_offset;
+	if (psblk_ufs_irq > 0)
+		irq_force_affinity(psblk_ufs_irq, cpumask_of(smp_processor_id()));
 	/*
 	 * The pstore core disables local IRQs while dumping. Block I/O needs
 	 * interrupt completion, so allow IRQs around the synchronous write.
@@ -227,7 +237,9 @@ static ssize_t psblk_generic_blk_panic_write(const char *buf, size_t bytes,
 	 */
 	local_irq_save(flags);
 	local_irq_enable();
-	ret = kernel_write(psblk_file, buf, bytes, &pos);
+	ret = __kernel_write(psblk_file, buf, bytes, &pos);
+	if (ret > 0)
+		vfs_fsync(psblk_file, 1);
 	local_irq_disable();
 	local_irq_restore(flags);
 	return ret;
@@ -245,9 +257,33 @@ static int __register_pstore_blk(struct pstore_device_info *dev,
 
 	psblk_file = filp_open(devpath, O_RDWR | O_DSYNC | O_NOATIME | O_EXCL, 0);
 	if (IS_ERR(psblk_file)) {
+		unsigned int maj, min;
+		char dummy;
+
+		if (sscanf(devpath, "%u:%u%c", &maj, &min, &dummy) == 2) {
+			psblk_file = bdev_file_open_by_dev(MKDEV(maj, min),
+					BLK_OPEN_READ | BLK_OPEN_WRITE, NULL, NULL);
+			if (!IS_ERR(psblk_file)) {
+				psblk_file->f_flags |= O_DSYNC;
+				psblk_file->f_iocb_flags |= IOCB_DSYNC;
+			}
+		}
+	}
+	if (IS_ERR(psblk_file)) {
 		ret = PTR_ERR(psblk_file);
 		pr_err("failed to open '%s': %d!\n", devpath, ret);
 		goto err;
+	}
+
+	if (psblk_ufs_irq < 0) {
+		struct device_node *np = of_find_node_by_path("/soc/ufshc@1d84000");
+
+		if (!np)
+			np = of_find_compatible_node(NULL, NULL, "qcom,ufshc");
+		if (np) {
+			psblk_ufs_irq = of_irq_get(np, 0);
+			of_node_put(np);
+		}
 	}
 
 	if (!S_ISBLK(file_inode(psblk_file)->i_mode)) {

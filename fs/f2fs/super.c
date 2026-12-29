@@ -239,6 +239,7 @@ enum {
 	Opt_checkpoint,
 	Opt_lookup_mode,
 	Opt_resizable_tail_secno,
+	Opt_whint_mode,
 	Opt_err,
 };
 
@@ -371,6 +372,7 @@ static const struct fs_parameter_spec f2fs_param_specs[] = {
 	fsparam_enum("errors", Opt_errors, f2fs_param_errors),
 	fsparam_enum("lookup_mode", Opt_lookup_mode, f2fs_param_lookup_mode),
 	fsparam_u32("resizable_tail_secno", Opt_resizable_tail_secno),
+	fsparam_string("whint_mode", Opt_whint_mode),
 	{}
 };
 
@@ -845,6 +847,9 @@ static int f2fs_parse_param(struct fs_context *fc, struct fs_parameter *param)
 	case Opt_noheap:
 	case Opt_heap:
 		f2fs_warn(NULL, "heap/no_heap options were deprecated");
+		break;
+	case Opt_whint_mode:
+		f2fs_warn(NULL, "whint_mode option was deprecated, ignoring");
 		break;
 #ifdef CONFIG_F2FS_FS_XATTR
 	case Opt_user_xattr:
